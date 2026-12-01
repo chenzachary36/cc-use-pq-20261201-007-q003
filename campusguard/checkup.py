@@ -4,7 +4,7 @@ import secrets
 
 from . import codec as c, wire
 from .control import inventory, ledger, releases
-from .gateway import delivery
+from .gateway import delivery, restriction
 from .storage import Tx, unpack
 
 CHALLENGE_MAX = 20 * 60
@@ -47,6 +47,7 @@ def respond(tx: Tx, envelope, key: bytes) -> dict:
         "kind": "checkup_response", "gateway": node["code"], "nonce": challenge["nonce"], "checked_at": tx.now,
         "generation": node["generation"], "digest": current["digest"] if current else None,
         "stream_head": node["stream_head"], "acknowledged": node["acknowledged"], "hold": bool(node["hold"]),
+        "restrictions": restriction.active_codes(tx),
     }, "gateway", key)
 
 
@@ -56,6 +57,7 @@ def response_body(envelope, key: bytes) -> dict:
         "kind": c.choice("checkup_response"), "gateway": c.identifier, "nonce": c.hexdigest, "checked_at": c.stamp,
         "generation": c.integer(0, c.MAX_INT), "digest": c.nullable(c.hexdigest),
         "stream_head": c.integer(0, c.MAX_INT), "acknowledged": c.integer(0, c.MAX_INT), "hold": c.boolean,
+        "restrictions": c.Optional(c.many(c.identifier, 0, 200, distinct=True), []),
     })
     if body["acknowledged"] > body["stream_head"] or bool(body["generation"]) != (body["digest"] is not None):
         raise c.bad("状态证明的代际或收录进度存在矛盾")
@@ -87,11 +89,20 @@ def assessment(tx: Tx, gateway, body: dict) -> dict:
         stream = "confirmation_unreceived"
     else:
         stream = "same_boundary"
+    expected_narrows = [
+        row["narrowing"] for row in tx.rows(
+            "SELECT narrowing FROM narrow_delivery WHERE gateway=? AND state='enforced' ORDER BY narrowing",
+            (gateway["code"],),
+        )
+    ]
+    restriction_status = "same_restrictions" if sorted(body["restrictions"]) == expected_narrows else "restriction_drift"
     return {
         "policy_status": policy_status, "stream_status": stream,
         "expected_generation": expected, "reported_generation": reported,
         "controller_head": control_head, "gateway_head": report_head, "gateway_confirmed": body["acknowledged"],
         "gateway_hold": body["hold"],
+        "expected_narrowings": expected_narrows, "gateway_narrowings": body["restrictions"],
+        "restriction_status": restriction_status,
     }
 
 

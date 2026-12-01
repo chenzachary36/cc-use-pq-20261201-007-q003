@@ -38,6 +38,15 @@ python3 -m campusguard gateway --db local/north.sqlite enroll north-edge --key l
 5. 用 `exchange send-reports`、`take-reports`、`take-confirmation` 交付报文。报文按连续序号正常收录，相同签名报文重送得到相同的收录凭证。控制端如已收录但尚未写出回执文件，只需重新交付原转包。每个文件名绑定网关和序号范围，已有不同内容不覆盖。也可用 `gateway outbox`、`control upload`、`gateway confirm` 直接交接 JSON。
 6. 接管人员可查 `delivery-chain`、`fleet`、`coverage`、`arrivals` 和 `triage`。正处置中的异常会按优先级显示。查到异常后可登记复核及关闭，关闭记录不清除网关策略差异。覆盖统计来自已确认策略和时间窗，通讯证据是否完整应另查收录进度。
 
+## 紧急收窄与正式解除
+
+合作服务出现异常时，安全人员不必逐台重发整份课程策略，也不必让网关停止全部放行。`narrow-issue` 接受 `narrowing`、`note`、`targets`（受影响网关）和 `scopes`（已批准的实训网段与合作服务编号）。每个目标网关必须至少有一个本网段范围，范围解析为目录中当前的服务主机、地址、端口和证书指纹后冻结，并为每个网关生成独立摘要的签名收窄指令。
+
+- 用 `exchange send-narrow` / `take-narrow`（或控制端 `narrow-packet`、网关 `narrow-apply`）下发。网关把收窄保存在与策略代际独立的 `restriction` 表中：即使范围内没有已许可会话也会保存；随后应用任何普通课程计划都不能盖掉收窄，先到收窄再到普通计划同样生效。收窄在重启、切换代际和关闭异常记录后持续有效，匹配范围的通讯以 `emergency_restriction` 拒绝，其他课程不受影响。
+- `narrow-board` 把网关分列为仍暴露（`exposed_pending`，指令未确认）、已执行隔离（`isolated_enforced`）和解除流程中（`lift_in_progress`）。控制端只在收录网关签名 `narrow_ack` 后才把网关计入已隔离；指令发出但没有应答时仍显示为暴露，不能据此报告隔离完成。
+- 解除在控制端办理并可追查：`narrow-lift` 登记复核人、理由并生成解除摘要，`lift-packet` 或 `exchange send-lift` 导出，网关 `lift-apply` 或 `exchange take-lift` 执行。一次解除只去掉明确确认的那次收窄；其他未解除的范围、以及课程策略本来不允许的通讯继续拒绝。网关对未保存的收窄拒绝解除，同编号不同内容按冲突处理。
+- `narrow-show` 查看一次收窄的全部范围和每台网关状态；`narrow-review` 汇集该收窄的生效、解除确认与相关通讯裁决证据，便于复核并行下发、部分网关未确认、两次收窄重叠及解除期间的实际放行。`fleet` 同时显示每台网关生效中和待确认的收窄数量，`checkup` 状态证明会比对双方保存的收窄清单。
+
 ## 存档与状态核对
 
 `control backup --output <存档路径>` 生成一致性副本，`control --db <存档路径> inspect-archive` 验证引用、策略摘要和收录边界，已有文件不会被覆盖。控制端可用 `checkup-request` 请求网关给出独立的短时状态证明，网关用 `checkup-reply` 回传，控制端通过 `checkup-verify` 比较网关实际已见代际、本地已确认上传和收录流水。状态证明只提供诊断，不补造正常策略签收或通讯证据。存档用于调查和比对。

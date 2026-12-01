@@ -5,7 +5,7 @@ import ipaddress
 from .. import codec as c, policy, wire
 from ..gateway import messages
 from ..storage import Tx, unpack
-from . import inventory, ledger, releases
+from . import inventory, ledger, narrowing, releases
 
 FUTURE_TOLERANCE = 30
 
@@ -74,6 +74,17 @@ def classify_flow(tx: Tx, gateway, event: dict) -> dict:
     else:
         evaluator = policy.CompiledPolicy(unpack(expected["body"]))
         decision = evaluator.decide(event["flow"], at)
+    block_segment = event.get("segment") or decision.segment
+    blocked = narrowing.matching_narrowing(
+        tx, gateway["code"], at, block_segment, event["flow"],
+    )
+    if blocked is not None:
+        if block_segment is None:
+            block_segment = narrowing.resolve_segment(tx, gateway["code"], event["flow"])
+        decision = policy.Decision(
+            False, "emergency_restriction", block_segment, decision.endpoint,
+            decision.revision, narrowing=blocked,
+        )
     actual_allow = event["actual"] == "allow"
     unexpected = decision.allow != actual_allow
     findings = []
@@ -82,15 +93,20 @@ def classify_flow(tx: Tx, gateway, event: dict) -> dict:
         "expected_generation": expected["generation"] if expected else 0, "reason": decision.reason,
         "source_prefix": masked_source(event["flow"]["source"]),
         "target_port": event["flow"]["port"], "transport": event["flow"]["transport"],
+        "expected_narrowing": blocked, "gateway_narrowing": event.get("narrowing"),
     }
     if drift:
         findings.append(add_finding(tx, event, "policy_drift", payload, segment=decision.segment, endpoint=decision.endpoint))
+    if event.get("narrowing") is not None and event["narrowing"] != blocked:
+        findings.append(add_finding(tx, event, "restriction_drift", payload,
+                                    segment=decision.segment, endpoint=decision.endpoint))
     if unexpected:
         kind = "unexpected_allow" if actual_allow else "unexpected_deny"
         findings.append(add_finding(tx, event, kind, payload, segment=decision.segment, endpoint=decision.endpoint))
     return {
         "state": "finding" if findings else "consistent",
-        "expected": decision.payload(), "actual": event["actual"], "findings": findings,
+        "expected": decision.payload(), "actual": event["actual"],
+        "actual_narrowing": event.get("narrowing"), "findings": findings,
     }
 
 
@@ -127,6 +143,8 @@ def receive_batch(tx: Tx, code: str, payload: object, key: bytes) -> dict:
             continue
         if event["kind"] == "ack":
             outcome = releases.acknowledge(tx, gateway, event)
+        elif event["kind"] == "narrow_ack":
+            outcome = narrowing.acknowledge(tx, gateway, event)
         elif event["kind"] == "heartbeat":
             outcome = classify_heartbeat(tx, gateway, event)
         else:

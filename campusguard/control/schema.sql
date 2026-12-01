@@ -133,3 +133,45 @@ CREATE TABLE IF NOT EXISTS checkup (
     assessment TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS open_checkup ON checkup(gateway,until) WHERE replied_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS narrowing (
+    code TEXT PRIMARY KEY,
+    recorded_at INTEGER NOT NULL,
+    issued_at INTEGER NOT NULL,
+    until_stamp INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    scopes TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS narrow_delivery (
+    narrowing TEXT NOT NULL REFERENCES narrowing(code),
+    gateway TEXT NOT NULL REFERENCES gateway(code),
+    digest TEXT NOT NULL,
+    lift_digest TEXT,
+    state TEXT NOT NULL CHECK(state IN ('pending','enforced','lift_pending','lifted')),
+    planned_at INTEGER NOT NULL,
+    exported_at INTEGER,
+    lift_issued_at INTEGER,
+    lift_planned_at INTEGER,
+    lift_exported_at INTEGER,
+    claimed_at INTEGER,
+    lift_claimed_at INTEGER,
+    receipt_sequence INTEGER,
+    lift_receipt_sequence INTEGER,
+    PRIMARY KEY(narrowing, gateway)
+) STRICT;
+CREATE INDEX IF NOT EXISTS narrow_gateway_state ON narrow_delivery(gateway, state);
+
+CREATE TABLE IF NOT EXISTS narrow_lift (
+    id INTEGER PRIMARY KEY,
+    narrowing TEXT NOT NULL REFERENCES narrowing(code),
+    gateway TEXT NOT NULL REFERENCES gateway(code),
+    lift_digest TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    receipt_sequence INTEGER,
+    UNIQUE(narrowing, gateway, lift_digest)
+) STRICT;
+CREATE INDEX IF NOT EXISTS narrow_lift_lookup ON narrow_lift(narrowing, gateway, id);

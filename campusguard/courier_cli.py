@@ -15,7 +15,12 @@ def register(modes, identifier, generation, limit) -> None:
         "send-reports": ("导出尚未确认的网关报文", "gateway", False, True),
         "take-reports": ("收录网关报文并写出收录凭证", "control", True, True),
         "take-confirmation": ("收取签名凭证并确认本地队列", "gateway", True, False),
+        "send-narrow": ("向交换目录导出紧急收窄指令", "control", False, True),
+        "take-narrow": ("从交换目录收取紧急收窄指令", "gateway", True, False),
+        "send-lift": ("向交换目录导出收窄解除指令", "control", False, True),
+        "take-lift": ("从交换目录收取收窄解除指令", "gateway", True, False),
     }
+    narrow_actions = {"send-narrow", "take-narrow", "send-lift", "take-lift"}
     for action, (label, role, requires_input, requires_output) in shapes.items():
         command = operations.add_parser(action, help=label)
         command.add_argument("--db", type=Path, required=True)
@@ -31,6 +36,10 @@ def register(modes, identifier, generation, limit) -> None:
             command.add_argument("--refuse", action="store_true")
         if action == "send-reports":
             command.add_argument("--limit", type=limit, default=50)
+        if action in narrow_actions:
+            if action.startswith("send"):
+                command.add_argument("narrowing", type=identifier)
+                command.add_argument("code", type=identifier)
         command.set_defaults(role=role)
 
 
@@ -45,6 +54,14 @@ def run(args, now: int):
         return exchange.outbound_observations(store, args.folder, key, now, args.limit)
     if args.action == "take-reports":
         return exchange.inbound_observations(store, args.input, args.folder, key, now)
-    if args.action != "take-confirmation":
+    if args.action == "take-confirmation":
+        return exchange.inbound_confirmation(store, args.input, key, now)
+    if args.action == "send-narrow":
+        return exchange.outbound_narrow(store, args.folder, key, now, args.narrowing, args.code)
+    if args.action == "take-narrow":
+        return exchange.inbound_narrow(store, args.input, key, now)
+    if args.action == "send-lift":
+        return exchange.outbound_lift(store, args.folder, key, now, args.narrowing, args.code)
+    if args.action != "take-lift":
         raise c.bad("未知的文件交接操作")
-    return exchange.inbound_confirmation(store, args.input, key, now)
+    return exchange.inbound_lift(store, args.input, key, now)

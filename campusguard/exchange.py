@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import codec as c, wire
-from .control import evidence, releases
-from .gateway import delivery
+from .control import evidence, narrowing, releases
+from .gateway import delivery, restriction
 from .storage import Storage
 
 
@@ -78,6 +78,42 @@ def outbound_plan(store: Storage, directory: Path, key: bytes, now: int, code: s
     with store.transact(now, writable=False) as tx:
         item = releases.packet(tx, code, generation, key)
     return atomic_put(directory, filename("plan", code, generation), item)
+
+
+def narrow_file(kind: str, code: str, name: str) -> str:
+    c.identifier(code)
+    c.identifier(name)
+    return f"{kind}.{code}.{name}.json"
+
+
+def outbound_narrow(store: Storage, directory: Path, key: bytes, now: int, name: str, code: str) -> dict:
+    with store.transact(now) as tx:
+        item = narrowing.narrow_packet(tx, name, code, key)
+        narrowing.mark_exported(tx, name, code)
+    return atomic_put(directory, narrow_file("narrow", code, name), item)
+
+
+def outbound_lift(store: Storage, directory: Path, key: bytes, now: int, name: str, code: str) -> dict:
+    with store.transact(now) as tx:
+        item = narrowing.lift_packet(tx, name, code, key)
+        narrowing.mark_exported(tx, name, code, lift=True)
+    return atomic_put(directory, narrow_file("lift", code, name), item)
+
+
+def inbound_narrow(store: Storage, path: Path, key: bytes, now: int) -> dict:
+    item = read_regular(path)
+    body, _ = restriction.packet(item, key, "narrowing")
+    check_name(path, narrow_file("narrow", body["gateway"], body["narrowing"]))
+    with store.transact(now) as tx:
+        return restriction.apply_narrowing(tx, item, key)
+
+
+def inbound_lift(store: Storage, path: Path, key: bytes, now: int) -> dict:
+    item = read_regular(path)
+    body, _ = restriction.packet(item, key, "lifting")
+    check_name(path, narrow_file("lift", body["gateway"], body["narrowing"]))
+    with store.transact(now) as tx:
+        return restriction.apply_lifting(tx, item, key)
 
 
 def bounds(packets: list[dict], key: bytes, gateway: str, role: str, extract: Callable) -> tuple[int, int]:

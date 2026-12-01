@@ -29,6 +29,19 @@ CREATE TABLE IF NOT EXISTS refusal (
     created_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS restriction (
+    narrowing TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    until_stamp INTEGER NOT NULL,
+    scopes TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('active','lifted')),
+    applied_at INTEGER NOT NULL,
+    lifted_at INTEGER,
+    lift_digest TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS restriction_state ON restriction(state, until_stamp);
+
 CREATE TABLE IF NOT EXISTS outbox (
     sequence INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,

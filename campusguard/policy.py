@@ -9,6 +9,9 @@ DAY = 86_400
 RULE_WINDOW = 31 * DAY
 TTL_MAX = 7 * DAY
 MAX_RULES = 160
+MAX_NARROW_SCOPES = 80
+MAX_RESTRICTIONS = 200
+NARROW_TTL = 30 * DAY
 
 
 def destination(value):
@@ -146,6 +149,89 @@ def flow(value):
     })
 
 
+def narrow_scope(value):
+    return c.object_of(value, {"segment": c.identifier, "endpoint": c.identifier})
+
+
+def narrow_scope_target(value):
+    return c.object_of(value, {
+        "segment": c.identifier,
+        "cidr": c.network,
+        "endpoint": c.identifier,
+        "revision": c.seq,
+        "target": destination,
+    })
+
+
+def narrow_request(value):
+    result = c.object_of(value, {
+        "narrowing": c.identifier,
+        "note": c.text(180),
+        "targets": c.many(c.identifier, 1, 24, distinct=True),
+        "scopes": c.many(narrow_scope, 1, MAX_NARROW_SCOPES, distinct=True),
+    })
+    return result
+
+
+def narrow_packet(value):
+    body = c.object_of(value, {
+        "kind": c.choice("narrowing"),
+        "narrowing": c.identifier,
+        "gateway": c.identifier,
+        "issued_at": c.stamp,
+        "until": c.stamp,
+        "scopes": c.many(narrow_scope_target, 1, MAX_NARROW_SCOPES, distinct=True),
+        "digest": c.hexdigest,
+    })
+    if not body["issued_at"] < body["until"] <= body["issued_at"] + NARROW_TTL:
+        raise c.bad("紧急收窄的有效期为空或超出上限")
+    return body
+
+
+def lifting_packet(value):
+    return c.object_of(value, {
+        "kind": c.choice("lifting"),
+        "narrowing": c.identifier,
+        "gateway": c.identifier,
+        "issued_at": c.stamp,
+        "digest": c.hexdigest,
+    })
+
+
+def scope_match(scope: dict, segment: str | None, observation: dict) -> bool:
+    if segment is None or scope["segment"] != segment:
+        return False
+    target = scope["target"]
+    return (
+        target["host"] == observation["host"]
+        and observation["address"] in target["addresses"]
+        and observation["port"] in target["ports"]
+    )
+
+
+class RestrictionSet:
+    """紧急收窄的独立裁决层，与课程策略代际分开保存。"""
+
+    def __init__(self, restrictions: list[dict]):
+        self.restrictions = restrictions
+
+    def active(self, now: int) -> list[dict]:
+        return [item for item in self.restrictions if item["issued_at"] <= now < item["until"]]
+
+    def segment_networks(self, now: int) -> list[tuple[str, str]]:
+        seen = {}
+        for item in self.active(now):
+            for scope in item["scopes"]:
+                seen.setdefault(scope["segment"], scope["cidr"])
+        return list(seen.items())
+
+    def match(self, now: int, segment: str | None, observation: dict) -> str | None:
+        for item in self.active(now):
+            if any(scope_match(scope, segment, observation) for scope in item["scopes"]):
+                return item["narrowing"]
+        return None
+
+
 @dataclass(frozen=True)
 class Decision:
     allow: bool
@@ -153,11 +239,13 @@ class Decision:
     segment: str | None = None
     endpoint: str | None = None
     revision: int | None = None
+    narrowing: str | None = None
 
     def payload(self) -> dict:
         return {
             "allow": self.allow, "reason": self.reason,
             "segment": self.segment, "endpoint": self.endpoint, "revision": self.revision,
+            "narrowing": self.narrowing,
         }
 
 

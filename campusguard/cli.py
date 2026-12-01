@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import checkup, codec as c, courier_cli, wire
-from .control import catalog, coverage, evidence, inventory, ledger, preview, releases, reports, review, snapshot, triage, watch
-from .gateway import delivery, inspection
+from .control import catalog, coverage, evidence, inventory, ledger, narrowing, preview, releases, reports, review, snapshot, triage, watch
+from .gateway import delivery, inspection, restriction
 from .storage import Storage
 
 PAGE = c.integer(1, 100)
@@ -56,6 +56,8 @@ GATEWAY = flag("--gateway", type=identifier)
 KEY_DIR = flag("--keys", type=Path, required=True)
 SITE = flag("--site", type=identifier)
 OUTPUT = flag("--output", type=Path, required=True)
+NARROW = flag("narrowing", type=identifier)
+REVIEW_LIMIT = flag("--limit", type=numeric(PAGE), default=50)
 
 
 def read(path: str):
@@ -130,6 +132,34 @@ def apply_packet(tx, args):
 
 def confirm(tx, args):
     return delivery.synchronize(tx, read(args.input), wire.read_key(args.key))
+
+
+def issue_narrow(tx, args):
+    return narrowing.issue(tx, read(args.input))
+
+
+def export_narrow(tx, args):
+    packet = narrowing.narrow_packet(tx, args.narrowing, args.code, wire.read_key(args.key))
+    narrowing.mark_exported(tx, args.narrowing, args.code)
+    return packet
+
+
+def export_lift(tx, args):
+    packet = narrowing.lift_packet(tx, args.narrowing, args.code, wire.read_key(args.key))
+    narrowing.mark_exported(tx, args.narrowing, args.code, lift=True)
+    return packet
+
+
+def prepare_lift(tx, args):
+    return narrowing.request_lift(tx, read(args.input))
+
+
+def take_narrow(tx, args):
+    return restriction.apply_narrowing(tx, read(args.input), wire.read_key(args.key))
+
+
+def take_lift(tx, args):
+    return restriction.apply_lifting(tx, read(args.input), wire.read_key(args.key))
 
 
 @dataclass(frozen=True)
@@ -217,6 +247,17 @@ CONTROL = {
                              "清理未得到答复且已过期的状态请求",
                              (flag("deadline", type=numeric(c.stamp)), LIMIT), True),
     "audit": Command(inspect_history, "按控制端操作流水增量复核", (AFTER, THROUGH, LIMIT, flag("--subject", type=identifier))),
+    "narrow-issue": Command(issue_narrow, "按已批准服务和实训网段冻结紧急收窄", (FILE,), True),
+    "narrow-board": Command(lambda t, a: narrowing.board(t, a.narrowing),
+                           "分别查看仍暴露与已执行隔离的网关",
+                           (flag("narrowing", type=identifier, nargs="?", default=None),)),
+    "narrow-show": Command(lambda t, a: narrowing.narrow_view(t, a.narrowing), "查看一次紧急收窄的范围和各网关状态",
+                          (flag("narrowing", type=identifier),)),
+    "narrow-packet": Command(export_narrow, "导出签名的紧急收窄指令", (NARROW, CODE, KEY), True),
+    "narrow-lift": Command(prepare_lift, "登记可追查的收窄解除复核并生成解除摘要", (FILE,), True),
+    "lift-packet": Command(export_lift, "导出签名的收窄解除指令", (NARROW, CODE, KEY), True),
+    "narrow-review": Command(lambda t, a: narrowing.review_evidence(t, a.narrowing, a.code, a.limit),
+                             "对照正常策略、收窄范围和生效证据", (NARROW, CODE, REVIEW_LIMIT)),
 }
 GATEWAY_COMMANDS = {
     "enroll": Command(lambda t, a: delivery.enroll(t, a.code, wire.read_key(a.key)), "登记本地网关及通讯密钥", (CODE, KEY), True),
@@ -231,6 +272,9 @@ GATEWAY_COMMANDS = {
     "heartbeat": Command(lambda t, a: inspection.heartbeat(t, wire.read_key(a.key)),
                          "确认本地已见代际及运行状态", (KEY,), True),
     "hold": Command(edit_hold, "关闭本地放行直至成功应用下一版策略", (KEY,), True),
+    "narrow-apply": Command(take_narrow, "核对并保存紧急收窄，立即约束本地放行", (FILE, KEY), True),
+    "lift-apply": Command(take_lift, "核对并执行明确确认的收窄解除", (FILE, KEY), True),
+    "restrictions": Command(lambda t, a: restriction.view(t), "查看本地保存的紧急收窄及解除状态", (KEY,)),
     "checkup-reply": Command(lambda t, a: checkup.respond(t, read(a.input), wire.read_key(a.key)),
                              "在当前网关签出与请求关联的状态证明", (FILE, KEY), True),
     "outbox": Command(dump_batches, "导出尚未确认收录的报文", (KEY, LIMIT)),

@@ -10,7 +10,10 @@ from pathlib import Path
 from .. import codec as c
 from ..storage import VERSIONS, Storage, unpack
 
-TRACKED_TABLES = ("gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding", "history", "review", "checkup")
+TRACKED_TABLES = (
+    "gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding",
+    "history", "review", "checkup", "narrowing", "narrow_delivery", "narrow_lift",
+)
 
 
 def verify(db: sqlite3.Connection) -> dict:
@@ -39,6 +42,15 @@ def verify(db: sqlite3.Connection) -> dict:
     for row in db.execute("SELECT body,digest FROM deployment"):
         if c.digest(unpack(row["body"])) != row["digest"]:
             raise c.Rejected("invalid_archive", "存档中存在摘要不一致的已下发策略")
+    for row in db.execute("SELECT scopes FROM narrowing"):
+        unpack(row["scopes"])
+    broken = db.execute(
+        "SELECT d.gateway FROM narrow_delivery d LEFT JOIN receipt r "
+        "ON r.gateway=d.gateway AND r.sequence=d.receipt_sequence "
+        "WHERE d.state='enforced' AND d.receipt_sequence IS NOT NULL AND r.sequence IS NULL LIMIT 1",
+    ).fetchone()
+    if broken is not None:
+        raise c.Rejected("invalid_archive", "已执行收窄缺少对应的收录凭证")
     floor = db.execute("SELECT tick FROM clock WHERE id=1").fetchone()
     history = db.execute("SELECT coalesce(max(id),0) FROM history").fetchone()
     return {"schema": version, "counts": sizes, "clock_floor": floor[0], "history_through": history[0]}

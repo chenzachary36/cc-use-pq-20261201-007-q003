@@ -72,6 +72,12 @@ def health_row(tx: Tx, node) -> dict:
     else:
         state = "confirmed"
     unresolved = tx.one("SELECT count(*) AS n FROM finding WHERE gateway=? AND state='open'", (code,))["n"]
+    active_narrows = tx.one(
+        "SELECT count(*) AS n FROM narrow_delivery WHERE gateway=? AND state='enforced'", (code,),
+    )["n"]
+    pending_narrows = tx.one(
+        "SELECT count(*) AS n FROM narrow_delivery WHERE gateway=? AND state='pending'", (code,),
+    )["n"]
     return {
         "code": code,
         "site": node["site"],
@@ -84,6 +90,8 @@ def health_row(tx: Tx, node) -> dict:
         "heartbeat_observed_age": age,
         "heartbeat_trust": attached,
         "open_findings": unresolved,
+        "active_narrowings": active_narrows,
+        "unconfirmed_narrowings": pending_narrows,
     }
 
 

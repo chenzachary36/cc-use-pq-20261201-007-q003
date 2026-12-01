@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
+
 from .. import codec as c, policy
 from ..storage import Tx, unpack
-from . import delivery
+from . import delivery, restriction
 
 
 def snapshot(tx: Tx, node) -> tuple[int, str | None, dict | None]:
@@ -12,9 +14,27 @@ def snapshot(tx: Tx, node) -> tuple[int, str | None, dict | None]:
     return plan["generation"], plan["digest"], unpack(plan["body"])
 
 
-def enforcement(tx: Tx, node, body: dict | None, observed: dict) -> policy.Decision:
+def resolve_segment(body: dict | None, observation: dict,
+                    extra_networks: list[tuple[str, str]] | None = None) -> str | None:
+    networks = list(extra_networks or [])
+    if body is not None:
+        networks = [(item["code"], item["cidr"]) for item in body["segments"]] + networks
+    if not networks:
+        return None
+    source = ipaddress.ip_address(observation["source"])
+    return next((code for code, cidr in networks if source in ipaddress.ip_network(cidr)), None)
+
+
+def enforcement(tx: Tx, node, body: dict | None, observed: dict,
+                limits: policy.RestrictionSet | None = None) -> policy.Decision:
     if node["hold"]:
         return policy.Decision(False, "local_hold")
+    if limits is None:
+        limits = restriction.load_set(tx, tx.now)
+    segment = resolve_segment(body, observed, limits.segment_networks(tx.now))
+    blocked = limits.match(tx.now, segment, observed)
+    if blocked is not None:
+        return policy.Decision(False, "emergency_restriction", segment, narrowing=blocked)
     if body is None:
         return policy.Decision(False, "no_installed_policy")
     return policy.CompiledPolicy(body).decide(observed, tx.now)
@@ -23,13 +43,16 @@ def enforcement(tx: Tx, node, body: dict | None, observed: dict) -> policy.Decis
 def capture(tx: Tx, key: bytes, observations) -> dict:
     node = delivery.verify_appliance(tx, key)
     batch = c.many(policy.flow, 1, 80)(observations)
-    scope = snapshot(tx, node)
+    generation, digest, body = snapshot(tx, node)
+    limits = restriction.load_set(tx, tx.now)
     reports = []
     for item in batch:
-        decision = enforcement(tx, node, scope[2], item)
+        decision = enforcement(tx, node, body, item, limits)
+        segment = decision.segment or resolve_segment(body, item, limits.segment_networks(tx.now))
         packet = delivery.append(tx, node, key, "flow", {
-            "generation": scope[0], "digest": scope[1], "flow": item,
+            "generation": generation, "digest": digest, "flow": item,
             "actual": "allow" if decision.allow else "deny",
+            "narrowing": decision.narrowing, "segment": segment,
         })
         reports.append({"sequence": packet["payload"]["sequence"], **decision.payload()})
         node = delivery.appliance(tx)
@@ -42,11 +65,15 @@ def ingest_decisions(tx: Tx, key: bytes, observations) -> dict:
 
     node = delivery.verify_appliance(tx, key)
     batch = c.many(observed, 1, 80)(observations)
-    generation, digest, _ = snapshot(tx, node)
+    generation, digest, body = snapshot(tx, node)
+    limits = restriction.load_set(tx, tx.now)
     sequences = []
     for record in batch:
+        segment = resolve_segment(body, record["flow"], limits.segment_networks(tx.now))
+        blocked = limits.match(tx.now, segment, record["flow"])
         packet = delivery.append(tx, node, key, "flow", {
             "generation": generation, "digest": digest, **record,
+            "narrowing": blocked, "segment": segment,
         })
         sequences.append(packet["payload"]["sequence"])
         node = delivery.appliance(tx)
